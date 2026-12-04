@@ -103,12 +103,13 @@ Tags from before the first public release (v1.0.0–v1.2.3, 2025) were deleted o
    build/ci/publish.sh v1.0.0 123
    ```
 
-   The script checks the Woodpecker result and uploads its bundle to the GitHub release. The GitHub
-   workflow validates the tag, CI result and archive digests, then uses NuGet Trusted Publishing.
+   The script checks the Woodpecker result, attaches its bundle to the reviewed draft and publishes
+   the GitHub release before dispatching the workflow. The Actions read token can then download the
+   asset. The workflow validates the tag, CI result and archive digests, then uses NuGet Trusted Publishing.
    It sends packages and symbols as separate requests so retrying can recover an incomplete symbol upload.
    An identical release asset can be reused on retry.
 4. **Verify the ten packages** on NuGet.org after indexing, including version, `eoniclabs` ownership
-   and portable PDB retrieval from the symbol server. Then publish the reviewed GitHub release draft.
+   and portable PDB retrieval from the symbol server.
 
 `./release.sh --status <version>` shows the tag, its `MethodCache CI` status and which packages
 NuGet.org has indexed. `./release.sh --retry <version>` prints the publish command again.
