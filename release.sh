@@ -213,7 +213,7 @@ retry_release() {
 
     print_info ""
     print_info "Publishing is a manual step on Megatron; running it again skips the packages already published:"
-    print_info "  build/ci/publish.sh $tag_name"
+    print_info "  build/ci/publish.sh $tag_name <Woodpecker pipeline number>"
 }
 
 # Function to suggest next versions
@@ -423,8 +423,8 @@ print_success ""
 print_success "✓ Release $VERSION created successfully!"
 print_success ""
 print_info "Next steps:"
-print_info "1. Wait for the MethodCache CI status on the tagged commit (the build servers run it within minutes)"
-print_info "2. Publish on Megatron: build/ci/publish.sh $TAG_NAME"
+print_info "1. Wait for a green MethodCache main pipeline in Woodpecker on the tagged commit"
+print_info "2. Stage the approved GitHub release and dispatch NuGet publishing on Megatron: build/ci/publish.sh $TAG_NAME <Woodpecker pipeline number>"
 print_info "3. Verify packages: https://github.com/eoniclabs/MethodCache/packages"
 print_info "4. Copy the CHANGELOG.md section into the GitHub release: https://github.com/eoniclabs/MethodCache/releases/tag/$TAG_NAME"
 print_success ""

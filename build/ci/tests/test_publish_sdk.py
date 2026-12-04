@@ -14,7 +14,7 @@ SDK = os.environ.get('METHODCACHE_TEST_PUBLISH_DOTNET')
 
 @unittest.skipUnless(SDK, 'Set METHODCACHE_TEST_PUBLISH_DOTNET to a .NET SDK 10.0.300+ executable')
 class PublishSdkTests(unittest.TestCase):
-    def upload_pair(self, symbol_key):
+    def upload_pair(self, symbol_key, retry_symbols=False):
         received = []
 
         class Feed(http.server.BaseHTTPRequestHandler):
@@ -32,7 +32,8 @@ class PublishSdkTests(unittest.TestCase):
             def do_PUT(self):
                 self.rfile.read(int(self.headers.get('Content-Length', '0')))
                 received.append((self.path.rstrip('/'), self.headers.get('X-NuGet-ApiKey')))
-                self.send_response(201)
+                already_published = retry_symbols and self.path.rstrip('/') == '/packages'
+                self.send_response(409 if already_published else 201)
                 self.send_header('Content-Length', '0')
                 self.end_headers()
 
@@ -58,11 +59,15 @@ class PublishSdkTests(unittest.TestCase):
                     if symbol_key is not None:
                         env['NUGET_SYMBOL_API_KEY'] = symbol_key
                     base = 'http://127.0.0.1:' + str(feed.server_port)
-                    result = subprocess.run([SDK, 'nuget', 'push', str(package),
-                        '--source', base + '/v3/index.json',
-                        '--allow-insecure-connections', '--skip-duplicate'],
-                        cwd=directory, env=env, text=True, capture_output=True, timeout=30)
-                    self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                    paths = [(package, [])]
+                    if retry_symbols:
+                        paths = [(package, ['--no-symbols']), (package.with_suffix('.snupkg'), [])]
+                    for path, opts in paths:
+                        result = subprocess.run([SDK, 'nuget', 'push', str(path),
+                            '--source', base + '/v3/index.json', '--allow-insecure-connections',
+                            '--skip-duplicate', *opts], cwd=directory, env=env, text=True,
+                            capture_output=True, timeout=30)
+                        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
                     self.assertEqual([('/packages', 'synthetic-package-key'),
                                       ('/symbols', symbol_key or 'synthetic-package-key')], received)
             finally:
@@ -71,6 +76,9 @@ class PublishSdkTests(unittest.TestCase):
 
     def test_primary_key_fallback_for_discovered_symbol_service(self):
         self.upload_pair(None)
+
+    def test_existing_package_does_not_prevent_independent_symbol_upload(self):
+        self.upload_pair('synthetic-symbol-key', retry_symbols=True)
 
     def test_explicit_symbol_environment_key_is_used(self):
         self.upload_pair('synthetic-symbol-key')

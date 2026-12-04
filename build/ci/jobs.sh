@@ -158,6 +158,23 @@ job_packages() {
   dotnet run --project tests/MethodCache.PackageSmokeTest.AddOns --configuration Release
 }
 
+# Only the Woodpecker coordinator asks for a distributable, commit-bound build.
+job_release() {
+  : "${METHODCACHE_CI_RELEASE_PIPELINE:?Woodpecker pipeline number is required}"
+  local version commit output bundle
+  version=$(python3 -c 'import json; print(json.load(open("version.json"))["version"])')
+  commit=$(git rev-parse HEAD)
+  output=$(mktemp -d "$PWD/artifacts/ci/.release.XXXXXX")
+  bundle="$output/methodcache-nuget.zip"
+  (
+    trap 'rm -rf "$output"' EXIT
+    dotnet pack "$solution" --configuration Release -p:PublicRelease=true --output "$output/packages"
+    python3 build/ci/release_bundle.py create "$bundle" "$version" "$commit" \
+      "$METHODCACHE_CI_RELEASE_PIPELINE" "$output/packages"
+    mv "$bundle" artifacts/ci/methodcache-nuget.zip
+  )
+}
+
 job_docs() {
   dotnet tool restore
   dotnet mdsnippets

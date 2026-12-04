@@ -3,91 +3,16 @@
 MethodCache is built and tested on our own build servers, not on GitHub-hosted runners. Every CI job is a
 plain script in this folder, so a job runs the same way on a build server, on your machine and anywhere else.
 
-The external coordinator remains the authoritative merge gate. The opt-in GitHub Actions pilot below
-exercises the same scripts on a shared organization runner without changing existing PR validation.
 
-## GitHub Actions pilot (2026-10-22)
+## Woodpecker
 
-GitHub Free coordinates the job; Nimbus supplies all build compute. The pilot adds one organization runner
-`nimbus-org-linux-1`, label `linux-docker`, under a dedicated `eonic-ci` account. Existing Skribera runners and
-the MethodCache coordinator remain running. macOS/Windows still use the external coordinator during this pilot.
+The controller admits `main` and reviewed, ready-for-review pull requests from this repository.
+Its dedicated Megatron agent invokes the installed coordinator for the exact revision.
+The coordinator runs Linux on Nimbus, Windows on Baloo, and macOS on Megatron using the
+existing host leases. Main runs also create the release bundle. Woodpecker and the existing
+`MethodCache CI` commit statuses report the results. Use `woodpecker-ci logs latest` to read results
+and `woodpecker-ci run` to start another main run.
 
-MethodCache is **public**. Group `ci-public-reviewed` selects only this repository and only
-`eoniclabs/MethodCache/.github/workflows/run-script.yml` at `refs/heads/ci/github-actions-pilot` during
-bootstrap. After merge, add the same workflow at `refs/heads/main` to the group allowlist before manual
-dispatch; GitHub validates that allowed workflows exist at their refs. Group `ci-private` remains available for separately onboarded private
-projects; public repositories are not allowed there. Runner labels route jobs; groups control access.
-
-`.github/workflows/self-hosted-pilot.yml` calls the reusable `run-script.yml`. It runs automatically only on
-the named bootstrap branch `ci/github-actions-pilot`; once merged, use **Actions → Self-hosted CI pilot →
-Run workflow**, selecting `main` and `smoke` or `full`. There are no PR triggers. Both caller and reusable
-workflow restrict execution to trusted events/refs; no arbitrary checkout ref is accepted. A repository
-writer must review code before putting it on either allowed branch. Never add fork PR triggers to this pool.
-GitHub requires the workflow file on the default branch before manual dispatch is available.
-
-`actions-linux.sh smoke` runs `linux.sh build unit`; `full` runs the existing default Linux suite. The
-adapter takes an **exclusive** hold on `/srv/skribera-ci/ci-build-capacity.lock`, so it waits for existing
-MethodCache/Skribera readers and image-build writers, then holds capacity until Docker cleanup completes.
-A missing lock fails closed. Checkout happens before admission; heavy work happens after admission. The
-inner `linux.sh` shared lock is unset to avoid reacquisition deadlocks. SDK containers are capped at four CPUs
-and 16 GiB; a 30-minute admission deadline and one-hour build deadline bound each run. Timeouts are failures.
-The reusable workflow has a 100-minute whole-job limit. It never cancels a running build to clear the queue.
-
-The action token is read-only and checkout does not persist it. Logs/exits are uploaded from `artifacts/ci`
-with seven-day retention, plus a job summary. Workflow actions are pinned to full commit SHAs. These results
-are separate Actions checks; they do not publish or override `MethodCache CI`. Artifact storage remains
-subject to the account quota; self-hosted compute has no Actions minute fee.
-
-### Runner provisioning
-
-`install-actions-runner.sh` is a Nimbus Linux-x64 bootstrap, not an upgrade command. Inspect it before use.
-It installs runner 2.338.0 after SHA-256 verification and creates a new systemd service. Auto-update stays
-enabled. The dedicated account has no sudo grant, but **Docker group membership is root-equivalent**:
-this provides account separation, not a security sandbox. No production/signing credentials belong here.
-Before allowing untrusted builds, introduce disposable VMs or another effective isolation boundary.
-
-Create the restricted runner group before provisioning. Copy the reviewed installer to Nimbus, then pipe
-an org registration token directly into its stdin from a trusted operator process:
-
-```bash
-set -o pipefail
-scp build/ci/install-actions-runner.sh agent-admin@100.103.39.117:/tmp/methodcache-install-actions-runner.sh
-gh api --method POST orgs/eoniclabs/actions/runners/registration-token --jq .token |
-  ssh agent-admin@100.103.39.117 'sudo -n bash /tmp/methodcache-install-actions-runner.sh'
-```
-
-Never print or save the token. The installer refuses to replace an already configured runner. It reads
-the token from stdin and uses the runner's environment input, not a token argument. After installation,
-verify the org runner API and the actual pilot run; an online runner alone does not prove a successful build.
-
-### Onboarding another project
-
-Keep build/test commands in that project's scripts. For a trusted private project's `main` workflow, call
-`eoniclabs/MethodCache/.github/workflows/run-script.yml@<reviewed-full-commit-SHA>` with `command`,
-`runner-group`, `runner-label`, and `artifact-path`. Grant only that repository access to its runner group,
-and provision matching capacity first. Do not grant private projects access to the public pilot group;
-use `ci-private`. Until more runners are provisioned, that group has no execution capacity. For other
-default branch names, explicitly extend the reusable workflow's trusted-ref gate in a reviewed change.
-The first template is Linux/bash; Windows/PowerShell and macOS admission need separate validated templates.
-
-Provisioned 2026-10-22 on the Free plan: runner group `ci-public-reviewed` (ID 4), runner
-`nimbus-org-linux-1` (ID 203), home `/var/lib/eonic-ci`, runner root `/var/lib/eonic-ci/runner`.
-The account has only its own primary group and `docker`; all three original Skribera services remained active.
-The group was created after the bootstrap workflow was pushed, because GitHub validates workflow refs.
-Trigger a fresh bootstrap push after provisioning so scheduling resolves the now-existing group.
-
-Keep the template version pinned per caller and update it through normal review. Move shared templates
-to a dedicated public `ci-platform` repository when more than this pilot is onboarded; public callers
-cannot consume a reusable workflow from a private repository. Register capacity once at organization
-level, rather than installing a separate runner for every project on the same machine.
-
-### Rollback
-
-Stop dispatching the pilot workflow. Existing coordinator checks remain authoritative, so no merge-gate
-change is required. If retiring the new runner, let its job finish, then stop/remove **only**
-`actions.runner.eoniclabs.nimbus-org-linux-1.service` and its GitHub registration with named authorization.
-Do not restart, re-register, or remove the existing Skribera runners. Its owned home may be retired only
-after checking that no build or container still uses it; never apply global Docker pruning.
 
 ## CI script reference
 
@@ -103,7 +28,7 @@ after checking that no build or container still uses it; never apply global Dock
 | `coordinator-state.py` | Megatron, Python 3 | validates/reuses complete results and collects owned idle macOS checkouts |
 | `storage_gc.py` | macOS, Linux, Windows | collects idle generated build output and explicitly configured disposable CI archives |
 | `install-storage-gc.sh`, `install-storage-gc.ps1` | build hosts and workstations | install independent collection every 15 minutes |
-| `publish.sh <tag>` | Megatron | publishes a release tag the build servers passed to nuget.org, with the API key from BWS |
+| `publish.sh <tag> <pipeline>` | Megatron | checks the Woodpecker result and stages its bundle for the GitHub upload workflow |
 
 Run all Linux jobs locally, the way the build server does:
 
@@ -228,9 +153,8 @@ shared lock are settings in `~/.config/methodcache-ci/env` on Megatron (see "Ins
 | Nimbus (Linux) | `linux.sh` in Docker, under `~/methodcache-ci`. Nimbus also builds another project's images; the coordinator holds that project's capacity lock shared (`METHODCACHE_CI_NIMBUS_SHARED_LOCK`) from before checkout/collection through all jobs, so those builds wait for it |
 | baloo (Windows) | `windows.ps1`, under `C:\mc`. The .NET 10 SDK is installed per user in `C:\mc\dotnet` by the first run (no administrator needed) |
 
-Every minute the coordinator looks at the head of `main` and every open pull request from this repository. Each
-commit without a result runs on all three servers, one commit at a time. Each server keeps a mirror of the
-repository and clones the exact commit from it, with full history for Nerdbank.GitVersioning.
+Woodpecker passes the exact admitted commit to the coordinator. The coordinator builds the three
+platforms in parallel and posts the aggregate and per-platform commit statuses to GitHub.
 
 Results go to GitHub as commit statuses, which are the merge gate:
 
@@ -238,13 +162,11 @@ Results go to GitHub as commit statuses, which are the merge gate:
 - `MethodCache CI (Linux)`, `MethodCache CI (Windows)`, `MethodCache CI (macOS)`: one per platform
 
 A pull request also gets a comment with the jobs per platform and the errors of a failed job. Full logs stay on
-Megatron in `~/.cache/methodcache-ci/runs/<run>`, and the coordinator's own log in `~/Library/Logs/methodcache-ci.log`.
+Megatron in `~/.cache/methodcache-ci/runs/<run>`, and in the Woodpecker workflow log.
 
 Pull requests from forks never run automatically, because their code would run on our servers. Read the diff, then
-on Megatron run `~/.local/share/methodcache-ci/coordinator.sh --pr <number>`. The same command runs any pull request
-again, after waiting for a pass that is already running. Missing results or failed status publication trigger a
-retry after 30 minutes, then exponential backoff capped at six hours. Automatic attempts stop after five passes
-for the commit; a deliberate `--pr` run resets that budget and reruns every platform.
+use the Woodpecker pipeline and its linked GitHub status. A new pushed pull-request head triggers a
+new run after review. Manual `woodpecker-ci run` prepares another release bundle for `main`.
 
 The Linux pass enforces `METHODCACHE_CI_TIMEOUT_SECONDS` (default 3600) on Nimbus itself, including capacity
 waiting and checkout. Its server-side `timeout` terminates the remote process group and allows 30 seconds
@@ -373,7 +295,6 @@ On Megatron, from an up-to-date checkout of `main`:
 
 ```bash
 build/ci/install-coordinator.sh --check   # what each server has and lacks
-build/ci/install-coordinator.sh           # install (or update) and start
 build/ci/install-coordinator.sh --update-only  # atomic update, leave an active pass running
 ```
 
@@ -387,36 +308,11 @@ not update the installed copy automatically.
 
 ## Publishing a release
 
-`publish.sh <tag>` publishes a tag the build servers passed; [docs/developer/RELEASE.md](../../docs/developer/RELEASE.md)
-has the whole release procedure, including the BWS configuration.
-The `build` job also runs the Python tests under `build/ci/tests`, including simulated publishing checks
-that never contact a package feed or use real secrets.
-
-### Shared macOS and Windows runners
-
-The cross-platform pilot adds one organization runner per host: `megatron-org-macos-1`,
-`tigger-org-macos-1` and `baloo-org-windows-1`. The existing Nimbus runner remains the Linux pool.
-The manual pilot runs build/unit on Megatron and Baloo, plus the selected Linux suite. Tigger is
-opt-in with `include-tigger=true` after its SSH access and runner have been provisioned. Host labels
-`megatron` and `tigger` prove both Macs independently; ordinary projects can request `macos-build`
-and let GitHub choose an idle Mac. Windows projects request `windows-build`.
-
-`run-script.yml` is reusable across approved `eoniclabs` repositories on `main`. It selects Bash on
-POSIX and Windows PowerShell on Windows, checks out without persisted credentials, uploads separate
-seven-day result artifacts per runner label and preserves the command's failure. A new project needs:
-
-1. A reviewed repository build/test script and a caller of
-   `eoniclabs/MethodCache/.github/workflows/run-script.yml@<reviewed-full-commit-SHA>`.
-2. Inputs `command`, `runner-group: ci-public-reviewed`, `runner-label` and `artifact-path`.
-3. An operator adding the repository ID to the group's **selected repositories**, and the exact
-   reusable workflow/ref to its **selected workflows**. Keep the existing entries. Labels alone grant
-   no access. No new runner process or paid GitHub plan is needed.
-4. A manual run on `main`, checking the commit, physical runner, result files and uploaded artifacts.
-
-Private repositories require an explicit trust decision before sharing this reviewed public pool.
-`ci-private` remains separate and empty; it needs its own runner identity/pool before use. None of
-these persistent hosts is a sandbox for unreviewed public PRs or arbitrary external collaborators.
-Only push/manual events on approved refs enter the reusable workflow; forks never start automatically.
+A successful main pipeline stores twenty files, the ten NuGet packages and their portable symbol
+companions, in a ZIP archive under the coordinator's `releases/<commit>/<pipeline>.zip` directory.
+The manifest records the commit, pipeline and per-file SHA-256 digests. A maintainer can then stage
+that bundle on the GitHub release and dispatch the upload-only Actions workflow. See
+[the release procedure](../../docs/developer/RELEASE.md#publish-it).
 
 **Admission is host-wide.** On macOS the installed `host-lease.py` holds POSIX `lockf` leases on
 `~/.cache/eonic-ci/capacity.lock` and Skribera's `~/.cache/skribera-external-ci/.coordinator.lock`.
@@ -429,24 +325,5 @@ On Baloo `host-lease.ps1` opens both existing Skribera slot locks
 the same locks in the same order before preparing a checkout. Missing Windows slot roots and unresolved legacy `.active-run` markers fail closed.
 These are cooperative build leases; they do not reserve the whole machine against interactive work.
 
-**Installation and ownership.** `install-actions-macos.sh megatron` (or `tigger`) runs as the intended
-build user and installs the official per-user LaunchAgent under `~/.local/share/eonic-ci/runner`.
-It uses the existing .NET/Python installations. These Macs currently use Johan's login account:
-reviewed build code has that account's host permissions, including access to its files. A separate
-HOME is not account isolation. No signing, production or personal GitHub credentials are provisioned
-by these installers. Use a dedicated build account/VM before admitting code with a lower trust level.
-
-`install-actions-windows.ps1` configures the Windows runner as the existing limited user `bldr` in
-`C:\Users\bldr\actions-runner`, using .NET from `C:\mc\dotnet` and Git for Windows. No administrator
-grant or PowerShell 7 is needed. A per-user LaunchAgent on Megatron supervises an SSH session running
-Baloo's `run.cmd`; reconnects use the existing SSH access and a 60-second restart throttle. Thus Baloo's
-listener currently depends on Megatron being logged in and able to reach it. For independent reboot
-recovery an administrator can replace that supervisor with the official Windows runner service under
-a limited build identity. Stop only the task's supervisor/listener when idle before changing its owner.
-
-Both installers pin runner 2.338.0 and verify the official platform SHA-256 before extraction; subsequent
-runner auto-updates remain enabled. Pass a fresh organization registration token on stdin, never as a
-CLI argument or a committed file. The host admission wrappers are installed outside project checkouts;
-update them through the reviewed bootstrap/operations procedure. Never overwrite an existing `.runner`
-configuration. Install a revised legacy coordinator with `install-coordinator.sh --update-only`; let an
-already-running pass finish before starting the first cross-platform Actions build.
+Use the dedicated MethodCache Woodpecker agent on Megatron. The two other hosts continue
+to run the coordinator's Linux Docker and Windows PowerShell workers through SSH.

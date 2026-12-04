@@ -1,0 +1,81 @@
+name: Publish NuGet packages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing MethodCache release tag
+        required: true
+        type: string
+      digest:
+        description: SHA-256 of the approved Woodpecker bundle
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: nuget-publish-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'eoniclabs/MethodCache' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: nuget-publish
+    permissions:
+      contents: read
+      statuses: read
+      id-token: write
+    steps:
+      - name: Check out the publishing workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify the approved Woodpecker bundle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          BUNDLE_DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$ ]]
+          [[ $BUNDLE_DIGEST =~ ^[0-9a-f]{64}$ ]]
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+          ancestry=$(gh api "repos/$GITHUB_REPOSITORY/compare/$commit...main" --jq .status)
+          [[ $ancestry == ahead || $ancestry == identical ]]
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern methodcache-nuget.zip --dir "$RUNNER_TEMP"
+          archive="$RUNNER_TEMP/methodcache-nuget.zip"
+          printf '%s  %s\n' "$BUNDLE_DIGEST" "$archive" | sha256sum --check
+          pipeline=$(python3 build/ci/release_bundle.py verify "$archive" "${RELEASE_TAG#v}" "$commit" \
+            --output "$RUNNER_TEMP/methodcache-packages")
+          bash build/ci/check-release-ci.sh "$commit" "$pipeline"
+
+      - name: Set up the NuGet CLI
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.4xx'
+
+      - name: Request a short-lived NuGet API key
+        id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Upload packages and portable symbols
+        shell: bash
+        working-directory: ${{ runner.temp }}/methodcache-packages
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+          NUGET_SYMBOL_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          : "${NUGET_API_KEY:?NuGet did not issue a publishing key}"
+          for package in *.nupkg; do
+            dotnet nuget push "$package" --source https://api.nuget.org/v3/index.json --no-symbols --skip-duplicate
+            dotnet nuget push "${package%.nupkg}.snupkg" --source https://api.nuget.org/v3/index.json --skip-duplicate
+          done
