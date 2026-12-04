@@ -52,6 +52,7 @@ never stops a build.
 | [MC0041](#mc0041) | Warning | A cached result holds EF Core entities with virtual navigation properties in a project that uses lazy-loading proxies | |
 | [MC0042](#mc0042) | Warning | A cached result type, or a type in it, whose state is all non-public, so serializers write it as an empty object | |
 | [MC0043](#mc0043) | Warning | Code changes a cached result | |
+| [MC0044](#mc0044) | Warning | A constant `Duration` or `SlidingExpiration` longer than `MaxExpiration` | Shorten it, or raise `MaxExpiration` |
 
 ## Rules of a later version
 
@@ -917,6 +918,37 @@ changes an object isn't seen: neither one on the object, such as `order.Close()`
 `AddDraft(orders)` with `static void AddDraft(List<Order> list) => list.Add(Draft)`. A value you change after passing it
 to `SetAsync` isn't seen either. For those, in Development, MethodCache also compares cached values with what it stored
 now and then, and logs a warning naming the method when one has changed. Not reported in test projects.
+
+## MC0044
+
+A `Duration` or `SlidingExpiration` written as a constant is longer than `MethodCacheMemoryOptions.MaxExpiration`, the
+longest MethodCache keeps an entry (7 days unless `mc.Memory` raises it). On `[Cache]` or `[assembly: CacheInterface]`
+the host fails to start; in `WithDuration` or `WithSlidingExpiration` the call throws when it runs:
+
+```cs
+await cache.GetOrCreateAsync(key, ct => geo.LookupAsync(address, ct),
+    o => o.WithDuration(TimeSpan.FromDays(30)));   // MC0044: longer than MaxExpiration (7 days)
+```
+
+Shorten it, or raise the limit, up to 365 days:
+
+```cs
+services.AddMethodCache(mc => mc.Memory(o => o.MaxExpiration = TimeSpan.FromDays(30)));
+```
+
+The limit is 7 days, or the largest `MaxExpiration` the project sets to a constant. A `MaxExpiration` set to anything
+else, such as a value read from configuration, turns the check off. When another project sets it, such as a shared
+setup library, name it in `.editorconfig`:
+
+```ini
+[*.cs]
+methodcache.max_expiration = 30d
+```
+
+Only constants are checked: `TimeSpan.FromDays(30)` and the other `From` methods, `new TimeSpan(...)`, and the texts on
+the attributes. A `DurationFor` result is never longer than `MaxExpiration` either: a longer one is
+[cut to it](../features/expiration.md#a-duration-from-the-result). The check runs when the project builds, not while
+you type.
 
 ## What the analyzers read from referenced projects
 

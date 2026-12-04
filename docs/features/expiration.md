@@ -66,8 +66,10 @@ Without any default, entries live for five minutes. `Defaults` and groups are fo
 ([Manual caching](manual-caching.md)) has only the options it passes, so without a `Duration` its entry lives five
 minutes. No entry lives longer than
 `MethodCacheMemoryOptions.MaxExpiration` (seven days), so a longer `Duration` fails where it is set instead of being
-cut short: at startup, in a runtime override or in a manual call. For longer entries, raise the limit, up to 365 days,
-with `mc.Memory(o => o.MaxExpiration = ...)`. With your own `ICacheManager`, its own limits apply. See
+cut short: at startup, in a runtime override or in a manual call. [MC0044](../user-guide/DIAGNOSTICS.md#mc0044) reports
+a constant that long when the project builds, and `NoOpCacheManager` rejects it in tests too. For longer entries, raise
+the limit, up to 365 days, with `mc.Memory(o => o.MaxExpiration = ...)`. With your own `ICacheManager`, its own limits
+apply. See
 [Memory cache](memory-cache.md).
 
 ### How long an entry lives
@@ -127,8 +129,12 @@ builder.Services.AddMethodCache(mc =>
   `CacheNullValues = false` a null result isn't cached at all.
 - It runs once per load and on each value read from the distributed cache, which keeps the value for the time the
   result gives on every instance. It never runs on a hit in memory.
-- No jitter is added ([Spreading out expiry](#spreading-out-expiry)), and `MaxExpiration` still caps it.
-  `SlidingExpiration` and `RefreshAhead` count from the duration the result gives, so keep `RefreshAhead` shorter
+- No jitter is added ([Spreading out expiry](#spreading-out-expiry)).
+- A time longer than `MaxExpiration` (7 days unless `mc.Memory` raises it) is cut to `MaxExpiration`, in memory and in
+  the distributed cache, and the first such value of each method or manual call logs a warning. It doesn't fail as a
+  longer `Duration` does, because the time comes from the data while the call runs. To keep values longer, raise
+  `MaxExpiration`; to keep them shorter, cap the time in the function.
+- `SlidingExpiration` and `RefreshAhead` count from the duration the result gives, so keep `RefreshAhead` shorter
   than the shortest one. To slide some results and not others, add
   [`SlidingFor`](#a-sliding-window-from-the-result).
 - `WithDuration` and `DurationFor` replace each other in code: whichever is called last wins. A `Duration` for the

@@ -18,6 +18,8 @@ public sealed partial class NoOpCacheManager
         CachePredicateCheck.EnsureMatches(options?.DurationFor, typeof(T), key);
         CachePredicateCheck.EnsureMatches(options?.TagsFor, typeof(T), key);
         CachePredicateCheck.EnsureMatches(options?.SlidingFor, typeof(T), key);
+        // and a Duration or sliding window longer than the cache keeps an entry
+        if (options != null) InMemoryCacheManager.EnsureWithinMaxExpiration(options, MaxExpiration, nameof(options));
         return new(RunAsync(options?.Runtime?.MethodId ?? CacheKeyLookup.MethodName,
             () => factory(state, cancellationToken).AsTask()));
     }

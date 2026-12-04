@@ -15,9 +15,15 @@ internal static class PolicyRegistrationExtensions
             // Read when the resolver is built, after AddMethodCache recorded every decorated method's parameters
             var parameters = provider.GetService<MethodCacheServiceCollectionExtensions.GeneratedParameters>();
             // The cache manager that holds the method results, read when the policies load: the built-in one keeps an
-            // entry at most MaxExpiration, and an application's own manager, even one registered later, has its own limits
+            // entry at most MaxExpiration, NoOpCacheManager checks the same limit so tests find what production rejects, and
+            // an application's own manager, even one registered later, has its own limits
             var limits = new PolicyLimits(
-                () => provider.GetService<ICacheManager>() is MethodCache.Extensibility.InMemoryCacheManager memory ? memory.MaxExpiration : null,
+                () => provider.GetService<ICacheManager>() switch
+                {
+                    MethodCache.Extensibility.InMemoryCacheManager memory => memory.MaxExpiration,
+                    NoOpCacheManager noOp => noOp.MaxExpiration,
+                    _ => (TimeSpan?)null,
+                },
                 parameters?.ResultTypes);
             return new PolicyResolver(registrations, provider.GetService<ILogger<PolicyResolver>>(), parameters?.Names, limits, parameters?.DescribedMethods);
         });

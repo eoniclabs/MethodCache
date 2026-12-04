@@ -10,10 +10,30 @@ namespace MethodCache
     public sealed partial class NoOpCacheManager : ICacheRuntime
     {
 
-        /// <summary>Creates a cache manager that never caches.</summary>
+        /// <summary>
+        /// Creates a cache manager that never caches, and rejects a <c>Duration</c> or <c>SlidingExpiration</c> longer
+        /// than the default <see cref="MethodCacheMemoryOptions.MaxExpiration"/> (7 days), as the built-in cache does.
+        /// </summary>
         public NoOpCacheManager()
+            : this(new MethodCacheMemoryOptions().MaxExpiration)
         {
         }
+
+        /// <summary>
+        /// Creates a cache manager that never caches, and rejects a <c>Duration</c> or <c>SlidingExpiration</c> longer
+        /// than the <see cref="MethodCacheMemoryOptions.MaxExpiration"/> in <paramref name="options"/>, as the built-in cache
+        /// does. Registered after <c>AddMethodCache()</c>, it gets the <c>MaxExpiration</c> that <c>mc.Memory(...)</c> sets.
+        /// </summary>
+        /// <param name="options">The memory cache options; only <see cref="MethodCacheMemoryOptions.MaxExpiration"/> is read.</param>
+        public NoOpCacheManager(Microsoft.Extensions.Options.IOptions<MethodCacheMemoryOptions> options)
+            : this((options ?? throw new ArgumentNullException(nameof(options))).Value.MaxExpiration)
+        {
+        }
+
+        private NoOpCacheManager(TimeSpan maxExpiration) => MaxExpiration = maxExpiration;
+
+        /// <summary>The longest entry the cache this manager stands in for keeps, which the times of each call are checked against.</summary>
+        internal TimeSpan MaxExpiration { get; }
 
         Task<T> ICacheRuntime.GetOrCreateAsync<T>(string name, object[] args, Func<Task<T>> factory, CacheRuntimePolicy policy, ICacheKeyGenerator generator) => GetOrCreateAsync(name, args, factory, policy, generator);
         ValueTask<T?> ICacheRuntime.TryGetAsync<T>(string name, object[] args, CacheRuntimePolicy policy, ICacheKeyGenerator generator) where T : default => TryGetAsync<T>(name, args, policy, generator);

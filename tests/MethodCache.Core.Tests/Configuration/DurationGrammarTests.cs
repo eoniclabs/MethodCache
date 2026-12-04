@@ -14,7 +14,7 @@ public class DurationGrammarTests
         { ["MethodCache:Defaults:Duration"] = text }).Build();
         var services = new ServiceCollection();
         // An application's own cache manager, so the corpus' longest durations aren't checked against MaxExpiration
-        services.AddSingleton<ICacheManager, NoOpCacheManager>();
+        services.AddSingleton<ICacheManager, MethodCache.Core.Tests.Infrastructure.UncheckedCacheManager>();
         services.AddSingleton<IReader, Reader>();
         services.AddMethodCache(builder => builder.FromAssemblyOf<DurationGrammarTests>().FromConfiguration(configuration, "MethodCache"));
         using var provider = services.BuildServiceProvider();
