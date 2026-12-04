@@ -86,85 +86,43 @@ Tags from before the first public release (v1.0.0–v1.2.3, 2025) were deleted o
 
 ## Publish it
 
-1. **Wait for the build servers.** The tagged commit is the head of `main`, so the coordinator runs every CI job on
-   it within minutes. Wait until its `MethodCache CI` commit status is green. The coordinator only tests the head of
-   `main` and open pull requests, so do not merge anything until then. If another commit landed first, the tagged
-   commit is never tested: push a branch at the tag (`git push origin v1.0.0:refs/heads/release-1.0.0`) and open a
-   draft pull request from it, so the coordinator tests that commit, then close the pull request and delete the
-   branch.
-2. **Publish on Megatron after the maintainer approves the public release:**
+1. **Wait for the Woodpecker main pipeline on the tagged commit.** It runs the required checks and
+   stages the ten package and symbol pairs from the exact tested commit. Use the successful pipeline
+   number for the release.
+2. **Create and review a GitHub release draft for the existing tag.** Use the relevant
+   [changelog](../../CHANGELOG.md) section as the notes.
 
    ```bash
-   build/ci/publish.sh v1.0.0
+   gh release create v1.0.0 --verify-tag --title "MethodCache 1.0.0" --notes-file notes.md --draft
    ```
 
-   It refuses a tag whose `MethodCache CI` status is not green. It packs the 10 packages from a fresh clone of the tag
-   and pushes them and their symbol packages to nuget.org using BWS (see the configuration below).
-   Running it again is safe: versions already published are skipped
-   (`./release.sh --retry <version>` prints the command again).
-3. **Check all ten packages** on nuget.org after indexing: versions, `eoniclabs` ownership and available
-   symbols. Do this for `rc.1` before advancing the release. Verify symbol-server retrieval of the portable
-   PDBs; an accepted upload alone does not prove symbol indexing succeeded.
-4. **Write the GitHub release** for the tag, titled `MethodCache <version>` (such as `MethodCache 1.0.0`), with
-   the version's section from [CHANGELOG.md](../../CHANGELOG.md) as its text, marked as a pre-release for an rc. From
-   1.0.0 create it as a draft, read it, then publish it:
+3. **Dispatch NuGet publishing from Megatron after the maintainer approves the release.**
+   Replace `123` with the successful Woodpecker pipeline number.
 
    ```bash
-   gh release create v1.0.0-rc.22 --title "MethodCache 1.0.0-rc.22" --notes-file notes.md --prerelease
-   gh release create v1.0.0 --title "MethodCache 1.0.0" --notes-file notes.md --draft
+   build/ci/publish.sh v1.0.0 123
    ```
 
-`./release.sh --status <version>` shows the tag, its `MethodCache CI` status and which packages nuget.org has
-indexed. `./release.sh --cleanup <version>` deletes the tag and reverts the version commit of a release that
-published nothing; it refuses once a package is on nuget.org, where versions can't be deleted, only unlisted.
+   The script checks the Woodpecker result and uploads its bundle to the GitHub release. The GitHub
+   workflow validates the tag, CI result and archive digests, then uses NuGet Trusted Publishing.
+   It sends packages and symbols as separate requests so retrying can recover an incomplete symbol upload.
+   An identical release asset can be reused on retry.
+4. **Verify the ten packages** on NuGet.org after indexing, including version, `eoniclabs` ownership
+   and portable PDB retrieval from the symbol server. Then publish the reviewed GitHub release draft.
 
-### When publishing fails
+`./release.sh --status <version>` shows the tag, its `MethodCache CI` status and which packages
+NuGet.org has indexed. `./release.sh --retry <version>` prints the publish command again.
+`./release.sh --cleanup <version>` deletes the tag and reverts the version commit of a release
+that published nothing. Once a package is on NuGet.org, the command refuses cleanup.
 
-- `MethodCache CI` is not green: the build servers' comment and logs say which job failed (see
-  [build/ci/README.md](../../build/ci/README.md)).
-- "Missing <package>": `version.json` at the tag does not match the tag's version.
-- NuGet unauthorized: renew the scoped API key in NuGet and BWS.
+### Configure Trusted Publishing
 
-### NuGet credentials and symbols
-
-`build/ci/publish.sh v1.0.0` publishes to nuget.org (`--nuget` is still accepted). It checks the
-`MethodCache CI` status, ten package versions and their ten `.snupkg` companions, then retrieves `METHODCACHE_NUGET_ORG_API_KEY` from
-Bitwarden Secrets Manager (BWS) and pushes to `https://api.nuget.org/v3/index.json` with `--skip-duplicate`.
-
-Configure `METHODCACHE_NUGET_SECRET_ID` with the BWS secret UUID, or put that UUID alone in
-`~/.config/methodcache-publish/nuget-secret-id`. These are references, never API-key values. BWS uses the
-existing `BWS_ACCESS_TOKEN` or the token file at `${BWS_TOKEN_FILE:-$HOME/.bws_token}`, and its configured
-region (`BWS_SERVER_URL` can override it). Scope the machine account to the publishing project when the
-Bitwarden plan permits a separate project.
-
-NuGet publishing requires a stable .NET SDK 10.0.300 or later, which supports `NUGET_API_KEY` and
-`NUGET_SYMBOL_API_KEY` in the process environment. Set `METHODCACHE_PUBLISH_DOTNET` to its absolute executable path. By default the script uses
-`~/.local/share/methodcache-publish-dotnet/dotnet` when installed, otherwise `dotnet`. Packing still uses the
-usual SDK and the release's `global.json`; the publishing CLI runs outside that clone. The script reads the
-NuGet key after packing, disables shell tracing, and never passes it as a command-line argument. Build steps
-do not inherit `BWS_ACCESS_TOKEN`, `NUGET_API_KEY` or `NUGET_SYMBOL_API_KEY`. This is not a sandbox: publishing must run only trusted
-release code on a trusted host.
-
-The publisher sets both NuGet environment variables to the same scoped BWS key. NuGet discovers its symbol
-endpoint from the feed and automatically uploads each neighboring `.snupkg`. Keys are never passed through
-`--api-key` or `--symbol-api-key`. Run the real SDK transport check with
-`METHODCACHE_TEST_PUBLISH_DOTNET=/absolute/path/to/dotnet python3 -m unittest discover -s build/ci/tests -p test_publish_sdk.py -v`.
-It verifies both symbol-key fallback and the explicit symbol environment variable against a loopback feed
-using synthetic packages and keys. It does not verify NuGet.org symbol indexing.
-
-New NuGet API keys expire after at most 30 days. Create a successor with owner `eoniclabs`, scope
-**Push new packages and package versions**, glob `MethodCache*`, and no unlist permission. Save its value
-directly to BWS through the web app or SDK, update the secret reference, and verify retrieval before retiring
-the previous key. Never paste a token into logs, shell arguments, or Git. A future migration to Trusted
-Publishing can remove recurring key rotation when the publishing platform supports it.
-
-After uploading, check all ten packages, their versions and their `eoniclabs` ownership on nuget.org once
-indexing completes; `./release.sh --status <version>` lists which ones nuget.org has.
-
-For this destination, missing `bws` or `jq` produces a named prerequisite error. An old SDK or
-missing/incorrect BWS reference stops before publication; an empty secret or BWS authentication error also
-stops every upload. An expired NuGet key requires renewal in NuGet
-and BWS, rather than `gh auth refresh`.
+Create a NuGet policy owned by `eoniclabs` for the `eoniclabs/MethodCache` GitHub repository,
+workflow file `publish-nuget.yml` and environment `nuget-publish`. Select **Push new packages and
+package versions** and `MethodCache*`. Restrict the GitHub environment to the `main` branch and
+set its `NUGET_USER` variable to the NuGet profile that owns the policy. NuGet issues the job a
+temporary API key through GitHub OIDC. Use `gh run list --workflow publish-nuget.yml` to find the
+upload result, and `woodpecker-ci logs latest` for a failed build or missing archive.
 
 ## Using a pre-release build
 

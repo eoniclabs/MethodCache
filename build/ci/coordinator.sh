@@ -54,7 +54,7 @@ lock="$state/coordinator.lock"
 until mkdir "$lock" 2> /dev/null; do
   if ! kill -0 "$(cat "$lock/pid" 2> /dev/null)" 2> /dev/null; then
     rm -rf "$lock"
-  elif [ "${1:-}" = --pr ]; then
+  elif [ "${1:-}" = --pr ] || [ "${1:-}" = --woodpecker ]; then
     [ -n "${waiting:-}" ] || { waiting=1; log "waiting for the running pass to finish"; }
     sleep 30
   else
@@ -76,6 +76,13 @@ kill_tree() { # pid: the process and everything it started
   local child
   for child in $(pgrep -P "$1"); do kill_tree "$child"; done
   kill -TERM "$1" 2> /dev/null
+}
+
+cancel_woodpecker() {
+  local pid
+  for pid in $(jobs -p); do kill_tree "$pid"; done
+  wait
+  exit 143
 }
 
 with_timeout() { # seconds command...; macOS has no timeout(1) by default
@@ -131,6 +138,7 @@ SCRIPT
     checkout_script "$nimbus_root" "$1" "$2"
     cat <<SCRIPT
 export METHODCACHE_CI_RUN_ID='$2' METHODCACHE_CI_CACHE=~/'$nimbus_root/cache'
+export METHODCACHE_CI_RELEASE_PIPELINE='${woodpecker_release_pipeline:-}'
 # Descriptor 8 already owns the configured lease from before checkout. Do not reacquire a second
 # shared descriptor: an intervening queued exclusive holder could otherwise deadlock nested leases.
 unset METHODCACHE_CI_SHARED_LOCK
@@ -338,6 +346,28 @@ run_commit() { # sha pr(optional)
     fi
   done
 
+  if [ "$all_ok" -eq 1 ] && [ -n "${woodpecker_release_pipeline:-}" ]; then
+    local artifact_dir="$state/releases/$sha" archive
+    archive=''
+    if mkdir -p "$artifact_dir"; then
+      archive=$(mktemp "$artifact_dir/.bundle.XXXXXX")
+    fi
+    if [ -n "$archive" ] && with_timeout 300 ssh "${ssh_options[@]}" "$nimbus" \
+        "cat ~/'$nimbus_root/runs/$run_id/artifacts/ci/methodcache-nuget.zip'" > "$archive" && [ -s "$archive" ]; then
+      if mv "$archive" "$artifact_dir/$woodpecker_release_pipeline.zip"; then
+        log "Woodpecker release bundle: $artifact_dir/$woodpecker_release_pipeline.zip"
+        find "$state/releases" -mindepth 2 -maxdepth 2 -type f -name '[0-9]*.zip' -mtime +14 -delete
+      else
+        rm -f "$archive"
+        all_ok=0
+      fi
+    else
+      [ -z "$archive" ] || rm -f "$archive"
+      log "Could not retrieve the Woodpecker release bundle from Nimbus"
+      all_ok=0
+    fi
+  fi
+
   local minutes=$(( (SECONDS - started + 59) / 60 ))
   if [ "$all_ok" -eq 1 ]; then
     post_status "$sha" "$aggregate" success "All platforms passed in $minutes min"
@@ -358,6 +388,17 @@ run_commit() { # sha pr(optional)
 
   [ -n "$pr" ] && comment_on "$pr" "$sha" "$run_dir" "$all_ok" "$minutes" "$run_id"
   log "run $run_id finished: $([ "$all_ok" -eq 1 ] && echo passed || echo failed)"
+  if [ "$all_ok" -ne 1 ] && [ "${woodpecker_run:-0}" -eq 1 ]; then
+    local job
+    for platform in linux windows macos; do
+      printf '\n%s: %s\n' "$platform" "$(summary_of "$run_dir/$platform")"
+      for job in $(failed_jobs_of "$run_dir/$platform"); do
+        excerpt_of "$run_dir/$platform/$job.log"
+      done
+      tail -n 25 "$run_dir/$platform/console.log" 2>/dev/null || true
+    done
+  fi
+  [ "$all_ok" -eq 1 ] && [ "$status_failed" -eq 0 ]
 }
 
 run_platform() { # platform sha run_id results_dir
@@ -440,6 +481,24 @@ $(excerpt_of "$3/$platform/$job.log")
     sleep $((attempt * 20))
   done
 }
+
+if [ "${1:-}" = --woodpecker ]; then
+  # The controller supplies these parameters only after verifying the GitHub commit.
+  [ "$#" -eq 4 ] && [[ $2 =~ ^[0-9a-f]{40}$ && $3 =~ ^[1-9][0-9]*$ && $4 =~ ^(main|[1-9][0-9]*)$ ]] || exit 2
+  woodpecker_run=1
+  trap cancel_woodpecker TERM INT
+  collect_macos
+  find "$state/runs" -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -rf {} + 2> /dev/null
+  find "$state/done" -type f -mtime +30 -delete 2> /dev/null
+  if [ "$4" = main ]; then
+    force_run=1 # A release bundle must come from this pipeline's own build.
+    woodpecker_release_pipeline=$3
+    run_commit "$2"
+  else
+    run_commit "$2" "$4"
+  fi
+  exit $?
+fi
 
 if [ "${1:-}" = --pr ]; then
   force_run=1

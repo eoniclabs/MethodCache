@@ -24,6 +24,10 @@ jobs=("$@")
 collect_output="${METHODCACHE_CI_COLLECT_BUILD_OUTPUT:-false}"
 if [ ${#jobs[@]} -eq 0 ]; then
   jobs=(build demo tests diffcoverage properties soak cultures aot wasm packages docs)
+  if [ -n "${METHODCACHE_CI_RELEASE_PIPELINE:-}" ]; then
+    jobs+=(release)
+    rm -f "$repo_dir/artifacts/ci/methodcache-nuget.zip"
+  fi
   collect_output="${METHODCACHE_CI_COLLECT_BUILD_OUTPUT:-true}"
 fi
 
@@ -90,6 +94,7 @@ docker_args=(
   # The settings of the jobs, when set (build/ci/jobs.sh)
   --env FRAMEWORK --env DIFF_COVERAGE_MIN --env DIFF_COVERAGE_BASE
   --env PROPERTY_SECONDS --env PROPERTY_FRAMEWORKS --env METHODCACHE_SOAK_SECONDS --env MUTATION_ARGS
+  --env METHODCACHE_CI_RELEASE_PIPELINE
   --label "$label"
 )
 # shellcheck disable=SC2206 # the extra arguments are meant to split on spaces
@@ -98,6 +103,10 @@ docker_args+=(${METHODCACHE_CI_DOCKER_ARGS:-})
 failed=0
 for job in "${jobs[@]}"; do
   rm -f "$results_dir/$job.exit"
+  if [ "$job" = release ] && [ "$failed" -ne 0 ]; then
+    echo skipped > "$results_dir/$job.exit"
+    continue
+  fi
   if [ "$job" != build ] && [ -f "$results_dir/build.exit" ] && [ "$(cat "$results_dir/build.exit")" != 0 ]; then
     echo "skipped: the build failed" > "$results_dir/$job.log"
     echo skipped > "$results_dir/$job.exit"
