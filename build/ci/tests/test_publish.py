@@ -1,7 +1,9 @@
 """Protect the artifacts that cross from the builder to the publishing job."""
 
 import importlib.util
+import os
 import pathlib
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -68,3 +70,52 @@ class ReleaseBundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Invalid package digest"):
             bundle.verify(changed, VERSION, COMMIT, output)
         self.assertFalse(output.exists())
+
+    def test_publisher_stages_the_asset_before_making_the_release_public(self):
+        self.create()
+        release_dir = self.root / "releases" / COMMIT
+        release_dir.mkdir(parents=True)
+        self.archive.rename(release_dir / "42.zip")
+        gh = self.root / "gh"
+        gh.write_text("""#!/usr/bin/env python3
+import json
+import os
+import pathlib
+import shutil
+import sys
+
+root = pathlib.Path(os.environ["METHODCACHE_CI_STATE"])
+asset = root / "methodcache-nuget.zip"
+published = root / "published"
+group, action, *options = sys.argv[1:]
+if group == "api":
+    if any("/statuses/" in arg for arg in sys.argv):
+        print(json.dumps([[{"context": "ci/woodpecker-pilot/push/methodcache-main",
+                            "state": "success",
+                            "target_url": "https://ci.eoniclabs.com/repos/12/pipeline/42/1"}]]))
+    else:
+        print("a" * 40)
+elif (group, action) == ("release", "view"):
+    print(json.dumps({"isDraft": not published.exists(),
+                      "assets": [{"name": asset.name}] if asset.exists() else []}))
+elif (group, action) == ("release", "upload"):
+    assert not published.exists() and not asset.exists()
+    shutil.copyfile(options[1], asset)
+elif (group, action) == ("release", "download"):
+    shutil.copyfile(asset, pathlib.Path(options[options.index("--dir") + 1]) / asset.name)
+elif (group, action) == ("release", "edit"):
+    assert "--draft=false" in options and asset.is_file() and not published.exists()
+    published.touch()
+elif (group, action) == ("workflow", "run"):
+    assert published.is_file(), "draft release assets are invisible to GitHub Actions"
+else:
+    raise SystemExit(f"Unexpected command: {sys.argv[1:]}")
+""")
+        gh.chmod(0o755)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                   METHODCACHE_CI_STATE=str(self.root))
+        command = ["bash", str(MODULE.with_name("publish.sh")), f"v{VERSION}", "42"]
+        for attempt in ("initial publish", "retry"):
+            with self.subTest(attempt=attempt):
+                result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=15)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)

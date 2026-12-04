@@ -22,8 +22,8 @@ digest=$(shasum -a 256 "$archive" | cut -d ' ' -f1)
 # Treat an existing, identical release asset as a retry. Never replace differing bytes.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-gh release view "$tag" --repo "$repo" --json assets --jq '.assets[].name' > "$work/assets"
-if grep -qx methodcache-nuget.zip "$work/assets"; then
+gh release view "$tag" --repo "$repo" --json isDraft,assets > "$work/release.json"
+if jq -e '.assets | any(.name == "methodcache-nuget.zip")' "$work/release.json" > /dev/null; then
   gh release download "$tag" --repo "$repo" --pattern methodcache-nuget.zip --dir "$work"
   cmp "$archive" "$work/methodcache-nuget.zip" || {
     echo 'The release already has a different package bundle.' >&2
@@ -32,5 +32,10 @@ if grep -qx methodcache-nuget.zip "$work/assets"; then
 else
   cp "$archive" "$work/methodcache-nuget.zip"
   gh release upload "$tag" "$work/methodcache-nuget.zip" --repo "$repo"
+fi
+# The Actions read token can download the bundle once the release is public.
+# Attach it before publishing so immutable releases work too.
+if jq -e '.isDraft' "$work/release.json" > /dev/null; then
+  gh release edit "$tag" --repo "$repo" --draft=false
 fi
 gh workflow run publish-nuget.yml --repo "$repo" --ref main -f "tag=$tag" -f "digest=$digest"
