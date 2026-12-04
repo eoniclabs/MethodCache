@@ -136,8 +136,11 @@ builder.Services.AddMethodCache();                               // after your r
   gives each result its own duration (zero or less doesn't cache it), `SlidingFor`, which gives each result its own
   sliding window (zero turns sliding off for it), and `TagsFor`, which adds tags read from the
   result, such as `TagsFor(order => [MethodCacheKeys.Tag($"customer:{order.CustomerId}")])`.
-- A `Duration` may be at most `MethodCacheMemoryOptions.MaxExpiration` (7 days by default, at most 365); a longer one
-  fails startup. Raise it with `mc.Memory(o => o.MaxExpiration = ...)`.
+- A `Duration` or `SlidingExpiration` may be at most `MethodCacheMemoryOptions.MaxExpiration` (7 days by default, at
+  most 365); a longer one fails startup, or the call in `WithDuration`, and MC0044 reports a constant one. Raise it with
+  `mc.Memory(o => o.MaxExpiration = ...)`. A longer time from `DurationFor` is cut to `MaxExpiration` with a warning.
+- For a cooldown or marker that expires, use `SetAsync(key, value, o => o.WithDuration(...).WithDistributed(true))`,
+  `TryGetAsync<T>(key)` and `InvalidateKeyAsync(key)`; data that must not be lost belongs in a database.
 - For a client from a NuGet package with an interface, use
   `[assembly: CacheInterface(typeof(IClient), nameof(IClient.Method), Duration = "...")]` instead of a wrapper.
 - Without an attribute, use `ICacheManager.GetOrCreateAsync(key, factory, o => o.WithDuration(...))` with an explicit,
@@ -889,6 +892,22 @@ name, that asks for longer than `TagRetention` allows logs a warning; raise `Tag
 `Duration` or a sliding window longer than `MaxExpiration` (7 days) fails where it is set.
 ([How long an entry lives](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/expiration.md#how-long-an-entry-lives))
 
+**`WithDuration(TimeSpan.FromDays(8))` throws, but my tests are green. How do I find it earlier?**
+No entry lives longer than `MaxExpiration` (7 days unless `mc.Memory` raises it). MC0044 reports a constant that long
+when the project builds, and `NoOpCacheManager` rejects it in tests, with the `MaxExpiration` the app sets when it is
+registered after `AddMethodCache()`. When another project raises `MaxExpiration`, set `methodcache.max_expiration` in
+`.editorconfig`. ([MC0044](https://github.com/eoniclabs/MethodCache/blob/main/docs/user-guide/DIAGNOSTICS.md#mc0044))
+
+**`DurationFor` gives 30 days. Is the value kept that long?**
+No: a time from `DurationFor` longer than `MaxExpiration` is cut to it, in memory and in the distributed cache, with a
+warning the first time for each method. Raise `MaxExpiration` to keep it longer.
+([A duration from the result](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/expiration.md#a-duration-from-the-result))
+
+**How do I keep a cooldown or a marker that something else writes, on every instance?**
+`SetAsync` with `WithDuration(...).WithDistributed(true)` stores it, `TryGetAsync` checks it (reading the distributed
+cache when memory doesn't have it) and `InvalidateKeyAsync` ends it early. It is still a cache, so data that must not
+be lost belongs in your database. ([Cooldowns and markers](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/manual-caching.md#cooldowns-and-markers))
+
 **How do I keep large, rarely read values in Redis without filling every instance's memory?**
 Bound memory by size: set a `Weigher` and a `WeightLimit` with `mc.Memory(...)`. When the limit is reached, memory evicts
 the entries read least often first, and the next read of one gets it from the distributed cache, not from your method.
@@ -989,7 +1008,8 @@ the tab doesn't see the previous user's results. ([Blazor](https://github.com/eo
 ## Testing
 
 **How do I turn caching off in tests?**
-Register `NoOpCacheManager` after `AddMethodCache()`. ([Testing](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/testing.md#turning-method-caching-off))
+Register `NoOpCacheManager` after `AddMethodCache()`. It still rejects what the built-in cache rejects, such as a
+`Duration` longer than `MaxExpiration`. ([Testing](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/testing.md#turning-method-caching-off))
 
 **A test writes to the database directly. How do I keep the cache from serving old data?**
 Call `ICacheAdministrator.ClearAsync()` after the write, or invalidate the affected tag with `IMethodCacheKeys.Tag`.
@@ -1453,8 +1473,10 @@ Without any default, entries live for five minutes. `Defaults` and groups are fo
 ([Manual caching](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/manual-caching.md)) has only the options it passes, so without a `Duration` its entry lives five
 minutes. No entry lives longer than
 `MethodCacheMemoryOptions.MaxExpiration` (seven days), so a longer `Duration` fails where it is set instead of being
-cut short: at startup, in a runtime override or in a manual call. For longer entries, raise the limit, up to 365 days,
-with `mc.Memory(o => o.MaxExpiration = ...)`. With your own `ICacheManager`, its own limits apply. See
+cut short: at startup, in a runtime override or in a manual call. [MC0044](https://github.com/eoniclabs/MethodCache/blob/main/docs/user-guide/DIAGNOSTICS.md#mc0044) reports
+a constant that long when the project builds, and `NoOpCacheManager` rejects it in tests too. For longer entries, raise
+the limit, up to 365 days, with `mc.Memory(o => o.MaxExpiration = ...)`. With your own `ICacheManager`, its own limits
+apply. See
 [Memory cache](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/memory-cache.md).
 
 ### How long an entry lives
@@ -1512,8 +1534,12 @@ builder.Services.AddMethodCache(mc =>
   `CacheNullValues = false` a null result isn't cached at all.
 - It runs once per load and on each value read from the distributed cache, which keeps the value for the time the
   result gives on every instance. It never runs on a hit in memory.
-- No jitter is added ([Spreading out expiry](#spreading-out-expiry)), and `MaxExpiration` still caps it.
-  `SlidingExpiration` and `RefreshAhead` count from the duration the result gives, so keep `RefreshAhead` shorter
+- No jitter is added ([Spreading out expiry](#spreading-out-expiry)).
+- A time longer than `MaxExpiration` (7 days unless `mc.Memory` raises it) is cut to `MaxExpiration`, in memory and in
+  the distributed cache, and the first such value of each method or manual call logs a warning. It doesn't fail as a
+  longer `Duration` does, because the time comes from the data while the call runs. To keep values longer, raise
+  `MaxExpiration`; to keep them shorter, cap the time in the function.
+- `SlidingExpiration` and `RefreshAhead` count from the duration the result gives, so keep `RefreshAhead` shorter
   than the shortest one. To slide some results and not others, add
   [`SlidingFor`](#a-sliding-window-from-the-result).
 - `WithDuration` and `DurationFor` replace each other in code: whichever is called last wins. A `Duration` for the
@@ -2919,6 +2945,35 @@ await cache.SetAsync($"order:{saved.Id}", saved,
   without `CacheNullValues`. `WithEnabled(false)` does nothing.
 - A load of the key that is running when you call it doesn't overwrite the value with what it read before.
 - To remove a value instead, invalidate the key or its tags ([Invalidation](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/invalidation.md)).
+
+## Cooldowns and markers
+
+A value that something else writes and that stops mattering after a while, such as a cooldown or a "sent today"
+marker, needs no factory: store it with `SetAsync`, check it with `TryGetAsync` and remove it early by invalidating the
+key:
+
+```cs
+// After a sync, the next sync of the account waits an hour, on every instance
+public sealed class SyncCooldown(ICacheManager cache)
+{
+    public async ValueTask<bool> IsActiveAsync(string accountId, CancellationToken ct)
+        => (await cache.TryGetAsync<DateTimeOffset>($"sync-cooldown:{accountId}", ct)).Found;
+
+    public ValueTask StartAsync(string accountId, DateTimeOffset now, CancellationToken ct)
+        => cache.SetAsync($"sync-cooldown:{accountId}", now,
+            o => o.WithDuration(TimeSpan.FromHours(1)).WithDistributed(true), ct);
+
+    public async Task EndAsync(string accountId, CancellationToken ct)
+        => await cache.InvalidateKeyAsync($"sync-cooldown:{accountId}", ct);
+}
+```
+
+- `WithDistributed(true)` shares it, so every instance sees it. `TryGetAsync` reads the distributed cache when this
+  instance's memory doesn't have the value, such as after a restart.
+- It is still a cache: a value lives at most `MaxExpiration`, a full memory cache can drop it, and without a distributed
+  cache it lives on one instance. A value that must not be lost, such as a mapping you saved, belongs in your database.
+- Nothing stores a value only when the key is empty, so two instances can start the same cooldown at once. When only
+  one may win, use your database or Redis directly.
 
 ## Versions and the stored key
 
@@ -4552,6 +4607,13 @@ var reader = new OrderReader(cache, repository);
 `NoOpCacheManager` is in the `MethodCache` namespace. It turns off method caching only; responses of an `HttpClient`
 with `AddHttpCaching` are still cached.
 
+It rejects what the built-in cache rejects, so a test without caching fails where production would: a `CacheWhen<T>`
+or `DurationFor<T>` for another result type, and a `Duration` or `SlidingExpiration` longer than `MaxExpiration`, on
+`[Cache]` and in code at startup and in a manual call when it runs. Registered after `AddMethodCache()`, it takes the
+`MaxExpiration` that `mc.Memory(...)` sets; `new NoOpCacheManager()` uses the default, 7 days. Pass the options to
+check against a raised limit: `new NoOpCacheManager(Options.Create(new MethodCacheMemoryOptions { MaxExpiration =
+TimeSpan.FromDays(30) }))`.
+
 ## Time
 
 > [!TIP]
@@ -5170,6 +5232,7 @@ never stops a build.
 | [MC0041](#mc0041) | Warning | A cached result holds EF Core entities with virtual navigation properties in a project that uses lazy-loading proxies | |
 | [MC0042](#mc0042) | Warning | A cached result type, or a type in it, whose state is all non-public, so serializers write it as an empty object | |
 | [MC0043](#mc0043) | Warning | Code changes a cached result | |
+| [MC0044](#mc0044) | Warning | A constant `Duration` or `SlidingExpiration` longer than `MaxExpiration` | Shorten it, or raise `MaxExpiration` |
 
 ## Rules of a later version
 
@@ -6035,6 +6098,37 @@ changes an object isn't seen: neither one on the object, such as `order.Close()`
 `AddDraft(orders)` with `static void AddDraft(List<Order> list) => list.Add(Draft)`. A value you change after passing it
 to `SetAsync` isn't seen either. For those, in Development, MethodCache also compares cached values with what it stored
 now and then, and logs a warning naming the method when one has changed. Not reported in test projects.
+
+## MC0044
+
+A `Duration` or `SlidingExpiration` written as a constant is longer than `MethodCacheMemoryOptions.MaxExpiration`, the
+longest MethodCache keeps an entry (7 days unless `mc.Memory` raises it). On `[Cache]` or `[assembly: CacheInterface]`
+the host fails to start; in `WithDuration` or `WithSlidingExpiration` the call throws when it runs:
+
+```cs
+await cache.GetOrCreateAsync(key, ct => geo.LookupAsync(address, ct),
+    o => o.WithDuration(TimeSpan.FromDays(30)));   // MC0044: longer than MaxExpiration (7 days)
+```
+
+Shorten it, or raise the limit, up to 365 days:
+
+```cs
+services.AddMethodCache(mc => mc.Memory(o => o.MaxExpiration = TimeSpan.FromDays(30)));
+```
+
+The limit is 7 days, or the largest `MaxExpiration` the project sets to a constant. A `MaxExpiration` set to anything
+else, such as a value read from configuration, turns the check off. When another project sets it, such as a shared
+setup library, name it in `.editorconfig`:
+
+```ini
+[*.cs]
+methodcache.max_expiration = 30d
+```
+
+Only constants are checked: `TimeSpan.FromDays(30)` and the other `From` methods, `new TimeSpan(...)`, and the texts on
+the attributes. A `DurationFor` result is never longer than `MaxExpiration` either: a longer one is
+[cut to it](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/expiration.md#a-duration-from-the-result). The check runs when the project builds, not while
+you type.
 
 ## What the analyzers read from referenced projects
 
@@ -7277,6 +7371,34 @@ See [Testing](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/t
 Changes that a user of the packages notices. The release steps are in
 [docs/developer/RELEASE.md](https://github.com/eoniclabs/MethodCache/blob/main/docs/developer/RELEASE.md); when you tag a release, copy its section into the GitHub
 release.
+
+## 1.0.0-rc.22 (2026-12-04)
+
+### Upgrading from 1.0.0-rc.21
+
+The cache keys are the same as in 1.0.0-rc.21. A test that registers `NoOpCacheManager` now fails on a `Duration` or
+`SlidingExpiration` longer than `MaxExpiration`, as production does; register it after `AddMethodCache()` so it takes
+the `MaxExpiration` your app sets.
+
+### Added
+
+- MC0044 warns about a constant `Duration` or `SlidingExpiration` longer than `MaxExpiration`, on `[Cache]`,
+  `[assembly: CacheInterface]`, `WithDuration` and `WithSlidingExpiration`, which failed only at startup or when the
+  call ran. The limit is 7 days, the largest constant `MaxExpiration` the project sets, or `methodcache.max_expiration`
+  in `.editorconfig` when another project sets it ([MC0044](https://github.com/eoniclabs/MethodCache/blob/main/docs/user-guide/DIAGNOSTICS.md#mc0044)).
+- `NoOpCacheManager(IOptions<MethodCacheMemoryOptions>)`: registered after `AddMethodCache()`, `NoOpCacheManager` takes
+  the `MaxExpiration` that `mc.Memory(...)` sets.
+- [Cooldowns and markers](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/manual-caching.md#cooldowns-and-markers): keeping a value that something else
+  writes, on every instance, with `SetAsync`, `TryGetAsync` and `InvalidateKeyAsync`.
+
+### Changed
+
+- `NoOpCacheManager` rejects a `Duration` or `SlidingExpiration` longer than `MaxExpiration`, in a manual call and at
+  startup, as the built-in cache does, so a test without caching fails where production would. Before, such a test was
+  green and production threw.
+- A time from `DurationFor` longer than `MaxExpiration` is still cut to `MaxExpiration`, in memory and in the
+  distributed cache, and now logs a warning the first time for each method or manual call name, instead of nothing
+  ([A duration from the result](https://github.com/eoniclabs/MethodCache/blob/main/docs/features/expiration.md#a-duration-from-the-result)).
 
 ## 1.0.0-rc.21 (2026-11-25)
 

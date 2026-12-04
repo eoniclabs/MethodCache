@@ -57,6 +57,9 @@ namespace MethodCache.Extensibility
 
         private readonly long _defaultDuration;
         private readonly long _maxDuration;
+        private readonly Microsoft.Extensions.Logging.ILogger? _logger;
+        // The methods and manual call names whose DurationFor gave a time longer than MaxExpiration, warned once each
+        private readonly ConcurrentDictionary<string, byte> _cutToMax = new(StringComparer.Ordinal);
         private readonly TimeProvider _timeProvider;
         private readonly long _jitter;
         private readonly DistributedCacheLayer? _distributed;
@@ -103,6 +106,7 @@ namespace MethodCache.Extensibility
             _lookupPolicy = lookupPolicy;
             _telemetry = telemetry;
             _http = http;
+            _logger = logger;
             _options = options?.Value ?? new MethodCacheMemoryOptions();
             _options.EnsureValid();
             _weigher = _options.Weigher;
@@ -1335,8 +1339,22 @@ namespace MethodCache.Extensibility
             }
 
             if (duration <= TimeSpan.Zero) return false;
+            if (duration > _options.MaxExpiration) WarnCutToMax(methodName, duration);
             lifetime = ToNanos(duration);
             return true;
+        }
+
+        /// <summary>
+        /// Logs a warning, once per method or manual call name, when <c>DurationFor</c> gives a time longer than
+        /// <c>MaxExpiration</c>. The value is still stored, for <c>MaxExpiration</c>, in memory and in the distributed cache:
+        /// the time comes from the data while the call runs, so failing there would fail a call that worked.
+        /// </summary>
+        private void WarnCutToMax(string methodName, TimeSpan duration)
+        {
+            if (_logger == null || !_cutToMax.TryAdd(methodName, 0)) return;
+            Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(_logger,
+                "{Caller} gets {Requested} from DurationFor, longer than MethodCacheMemoryOptions.MaxExpiration ({Max}), the longest MethodCache keeps an entry, so values are kept for {Kept} in memory and in the distributed cache. Raise MaxExpiration with mc.Memory(o => o.MaxExpiration = ...) to keep them longer, or cap the time in the function.",
+                CoreTelemetry.Describe(methodName), duration, _options.MaxExpiration, _options.MaxExpiration);
         }
 
         /// <summary>

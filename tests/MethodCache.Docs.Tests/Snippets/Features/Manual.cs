@@ -8,6 +8,22 @@ namespace Docs.Manual
 
     public sealed record User(int Id);
 
+    // begin-snippet: manual-cooldown
+    // After a sync, the next sync of the account waits an hour, on every instance
+    public sealed class SyncCooldown(ICacheManager cache)
+    {
+        public async ValueTask<bool> IsActiveAsync(string accountId, CancellationToken ct)
+            => (await cache.TryGetAsync<DateTimeOffset>($"sync-cooldown:{accountId}", ct)).Found;
+
+        public ValueTask StartAsync(string accountId, DateTimeOffset now, CancellationToken ct)
+            => cache.SetAsync($"sync-cooldown:{accountId}", now,
+                o => o.WithDuration(TimeSpan.FromHours(1)).WithDistributed(true), ct);
+
+        public async Task EndAsync(string accountId, CancellationToken ct)
+            => await cache.InvalidateKeyAsync($"sync-cooldown:{accountId}", ct);
+    }
+    // end-snippet
+
     public interface IOrderRepository
     {
         Task<Order> GetAsync(int id, CancellationToken ct);

@@ -386,6 +386,13 @@ var reader = new OrderReader(cache, repository);
 `NoOpCacheManager` is in the `MethodCache` namespace. It turns off method caching only; responses of an `HttpClient`
 with `AddHttpCaching` are still cached.
 
+It rejects what the built-in cache rejects, so a test without caching fails where production would: a `CacheWhen<T>`
+or `DurationFor<T>` for another result type, and a `Duration` or `SlidingExpiration` longer than `MaxExpiration`, on
+`[Cache]` and in code at startup and in a manual call when it runs. Registered after `AddMethodCache()`, it takes the
+`MaxExpiration` that `mc.Memory(...)` sets; `new NoOpCacheManager()` uses the default, 7 days. Pass the options to
+check against a raised limit: `new NoOpCacheManager(Options.Create(new MethodCacheMemoryOptions { MaxExpiration =
+TimeSpan.FromDays(30) }))`.
+
 ## Time
 
 > [!TIP]

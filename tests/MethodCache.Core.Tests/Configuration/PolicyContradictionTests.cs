@@ -84,9 +84,36 @@ public class PolicyContradictionTests
     public void AttributeDuration_LongerThanMaxExpiration_IsAllowedWithTheApplicationsOwnManager()
     {
         var services = new ServiceCollection();
-        services.AddSingleton<ICacheManager, NoOpCacheManager>();
+        services.AddSingleton<ICacheManager, MethodCache.Core.Tests.Infrastructure.UncheckedCacheManager>();
         services.AddSingleton<IContradictions, Contradictions>();
         services.AddMethodCache();
+        using var provider = services.BuildServiceProvider();
+
+        Assert.NotEmpty(provider.GetRequiredService<IPolicyRegistry>().GetAllPolicies());
+    }
+
+    // A test that turns caching off finds the Duration production rejects
+    [Fact]
+    public void AttributeDuration_LongerThanMaxExpiration_FailsStartup_WithNoOpCacheManager()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IContradictions, Contradictions>();
+        services.AddMethodCache();
+        services.AddSingleton<ICacheManager, NoOpCacheManager>();
+        using var provider = services.BuildServiceProvider();
+
+        var error = Assert.Throws<InvalidOperationException>(() => provider.GetRequiredService<IPolicyRegistry>().GetAllPolicies());
+
+        Assert.Contains("MethodCacheMemoryOptions.MaxExpiration (7.00:00:00)", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AttributeDuration_WithinARaisedMaxExpiration_IsAllowed_WithNoOpCacheManager()
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IContradictions, Contradictions>();
+        services.AddMethodCache(mc => mc.Memory(o => o.MaxExpiration = TimeSpan.FromDays(60)));
+        services.AddSingleton<ICacheManager, NoOpCacheManager>();
         using var provider = services.BuildServiceProvider();
 
         Assert.NotEmpty(provider.GetRequiredService<IPolicyRegistry>().GetAllPolicies());

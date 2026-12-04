@@ -131,8 +131,11 @@ builder.Services.AddMethodCache();                               // after your r
   gives each result its own duration (zero or less doesn't cache it), `SlidingFor`, which gives each result its own
   sliding window (zero turns sliding off for it), and `TagsFor`, which adds tags read from the
   result, such as `TagsFor(order => [MethodCacheKeys.Tag($"customer:{order.CustomerId}")])`.
-- A `Duration` may be at most `MethodCacheMemoryOptions.MaxExpiration` (7 days by default, at most 365); a longer one
-  fails startup. Raise it with `mc.Memory(o => o.MaxExpiration = ...)`.
+- A `Duration` or `SlidingExpiration` may be at most `MethodCacheMemoryOptions.MaxExpiration` (7 days by default, at
+  most 365); a longer one fails startup, or the call in `WithDuration`, and MC0044 reports a constant one. Raise it with
+  `mc.Memory(o => o.MaxExpiration = ...)`. A longer time from `DurationFor` is cut to `MaxExpiration` with a warning.
+- For a cooldown or marker that expires, use `SetAsync(key, value, o => o.WithDuration(...).WithDistributed(true))`,
+  `TryGetAsync<T>(key)` and `InvalidateKeyAsync(key)`; data that must not be lost belongs in a database.
 - For a client from a NuGet package with an interface, use
   `[assembly: CacheInterface(typeof(IClient), nameof(IClient.Method), Duration = "...")]` instead of a wrapper.
 - Without an attribute, use `ICacheManager.GetOrCreateAsync(key, factory, o => o.WithDuration(...))` with an explicit,

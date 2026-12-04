@@ -1,1 +1,2 @@
 #nullable enable
+MethodCache.NoOpCacheManager.NoOpCacheManager(Microsoft.Extensions.Options.IOptions<MethodCache.MethodCacheMemoryOptions!>! options) -> void

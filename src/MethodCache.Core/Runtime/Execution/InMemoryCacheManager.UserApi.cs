@@ -92,19 +92,26 @@ internal partial class InMemoryCacheManager
     /// its factory runs, instead of cutting it short. A generated call's times were checked when its policy was set.
     /// </summary>
     internal void EnsureWithinMaxExpiration(CacheEntryOptions options, string parameterName)
+        => EnsureWithinMaxExpiration(options, _options.MaxExpiration, parameterName);
+
+    /// <summary>
+    /// The check of <see cref="EnsureWithinMaxExpiration(CacheEntryOptions, string)"/> against <paramref name="maxExpiration"/>,
+    /// which <see cref="NoOpCacheManager"/> makes too, so a test without caching finds the times production rejects.
+    /// </summary>
+    internal static void EnsureWithinMaxExpiration(CacheEntryOptions options, TimeSpan maxExpiration, string parameterName)
     {
-        if (options.Runtime == null && options.Duration is { } duration && duration > _options.MaxExpiration)
+        if (options.Runtime == null && options.Duration is { } duration && duration > maxExpiration)
         {
             throw new ArgumentOutOfRangeException(parameterName, duration,
-                $"The Duration {duration} is longer than MethodCacheMemoryOptions.MaxExpiration ({_options.MaxExpiration}), the longest " +
+                $"The Duration {duration} is longer than MethodCacheMemoryOptions.MaxExpiration ({maxExpiration}), the longest " +
                 "MethodCache keeps an entry, so it would be removed early. Shorten the Duration, or raise MaxExpiration with " +
                 "mc.Memory(o => o.MaxExpiration = ...).");
         }
 
-        if (options.Runtime == null && options.SlidingExpiration is { } sliding && sliding > _options.MaxExpiration)
+        if (options.Runtime == null && options.SlidingExpiration is { } sliding && sliding > maxExpiration)
         {
             throw new ArgumentOutOfRangeException(parameterName, sliding,
-                $"The SlidingExpiration {sliding} is longer than MethodCacheMemoryOptions.MaxExpiration ({_options.MaxExpiration}), the " +
+                $"The SlidingExpiration {sliding} is longer than MethodCacheMemoryOptions.MaxExpiration ({maxExpiration}), the " +
                 "longest MethodCache keeps an entry, so reads would never extend it. Shorten the window, or raise MaxExpiration " +
                 "with mc.Memory(o => o.MaxExpiration = ...).");
         }

@@ -4,6 +4,34 @@ Changes that a user of the packages notices. The release steps are in
 [docs/developer/RELEASE.md](docs/developer/RELEASE.md); when you tag a release, copy its section into the GitHub
 release.
 
+## 1.0.0-rc.22 (2026-12-04)
+
+### Upgrading from 1.0.0-rc.21
+
+The cache keys are the same as in 1.0.0-rc.21. A test that registers `NoOpCacheManager` now fails on a `Duration` or
+`SlidingExpiration` longer than `MaxExpiration`, as production does; register it after `AddMethodCache()` so it takes
+the `MaxExpiration` your app sets.
+
+### Added
+
+- MC0044 warns about a constant `Duration` or `SlidingExpiration` longer than `MaxExpiration`, on `[Cache]`,
+  `[assembly: CacheInterface]`, `WithDuration` and `WithSlidingExpiration`, which failed only at startup or when the
+  call ran. The limit is 7 days, the largest constant `MaxExpiration` the project sets, or `methodcache.max_expiration`
+  in `.editorconfig` when another project sets it ([MC0044](docs/user-guide/DIAGNOSTICS.md#mc0044)).
+- `NoOpCacheManager(IOptions<MethodCacheMemoryOptions>)`: registered after `AddMethodCache()`, `NoOpCacheManager` takes
+  the `MaxExpiration` that `mc.Memory(...)` sets.
+- [Cooldowns and markers](docs/features/manual-caching.md#cooldowns-and-markers): keeping a value that something else
+  writes, on every instance, with `SetAsync`, `TryGetAsync` and `InvalidateKeyAsync`.
+
+### Changed
+
+- `NoOpCacheManager` rejects a `Duration` or `SlidingExpiration` longer than `MaxExpiration`, in a manual call and at
+  startup, as the built-in cache does, so a test without caching fails where production would. Before, such a test was
+  green and production threw.
+- A time from `DurationFor` longer than `MaxExpiration` is still cut to `MaxExpiration`, in memory and in the
+  distributed cache, and now logs a warning the first time for each method or manual call name, instead of nothing
+  ([A duration from the result](docs/features/expiration.md#a-duration-from-the-result)).
+
 ## 1.0.0-rc.21 (2026-11-25)
 
 ### Upgrading from 1.0.0-rc.20

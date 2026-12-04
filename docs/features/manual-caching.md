@@ -126,6 +126,37 @@ await cache.SetAsync($"order:{saved.Id}", saved,
 - A load of the key that is running when you call it doesn't overwrite the value with what it read before.
 - To remove a value instead, invalidate the key or its tags ([Invalidation](invalidation.md)).
 
+## Cooldowns and markers
+
+A value that something else writes and that stops mattering after a while, such as a cooldown or a "sent today"
+marker, needs no factory: store it with `SetAsync`, check it with `TryGetAsync` and remove it early by invalidating the
+key:
+
+<!-- snippet: manual-cooldown -->
+```cs
+// After a sync, the next sync of the account waits an hour, on every instance
+public sealed class SyncCooldown(ICacheManager cache)
+{
+    public async ValueTask<bool> IsActiveAsync(string accountId, CancellationToken ct)
+        => (await cache.TryGetAsync<DateTimeOffset>($"sync-cooldown:{accountId}", ct)).Found;
+
+    public ValueTask StartAsync(string accountId, DateTimeOffset now, CancellationToken ct)
+        => cache.SetAsync($"sync-cooldown:{accountId}", now,
+            o => o.WithDuration(TimeSpan.FromHours(1)).WithDistributed(true), ct);
+
+    public async Task EndAsync(string accountId, CancellationToken ct)
+        => await cache.InvalidateKeyAsync($"sync-cooldown:{accountId}", ct);
+}
+```
+<!-- endSnippet -->
+
+- `WithDistributed(true)` shares it, so every instance sees it. `TryGetAsync` reads the distributed cache when this
+  instance's memory doesn't have the value, such as after a restart.
+- It is still a cache: a value lives at most `MaxExpiration`, a full memory cache can drop it, and without a distributed
+  cache it lives on one instance. A value that must not be lost, such as a mapping you saved, belongs in your database.
+- Nothing stores a value only when the key is empty, so two instances can start the same cooldown at once. When only
+  one may win, use your database or Redis directly.
+
 ## Versions and the stored key
 
 An entry stored with `WithVersion` lives under a different key than the unversioned one: `entry` at version 1 never

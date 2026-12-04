@@ -413,6 +413,22 @@ name, that asks for longer than `TagRetention` allows logs a warning; raise `Tag
 `Duration` or a sliding window longer than `MaxExpiration` (7 days) fails where it is set.
 ([How long an entry lives](features/expiration.md#how-long-an-entry-lives))
 
+**`WithDuration(TimeSpan.FromDays(8))` throws, but my tests are green. How do I find it earlier?**
+No entry lives longer than `MaxExpiration` (7 days unless `mc.Memory` raises it). MC0044 reports a constant that long
+when the project builds, and `NoOpCacheManager` rejects it in tests, with the `MaxExpiration` the app sets when it is
+registered after `AddMethodCache()`. When another project raises `MaxExpiration`, set `methodcache.max_expiration` in
+`.editorconfig`. ([MC0044](user-guide/DIAGNOSTICS.md#mc0044))
+
+**`DurationFor` gives 30 days. Is the value kept that long?**
+No: a time from `DurationFor` longer than `MaxExpiration` is cut to it, in memory and in the distributed cache, with a
+warning the first time for each method. Raise `MaxExpiration` to keep it longer.
+([A duration from the result](features/expiration.md#a-duration-from-the-result))
+
+**How do I keep a cooldown or a marker that something else writes, on every instance?**
+`SetAsync` with `WithDuration(...).WithDistributed(true)` stores it, `TryGetAsync` checks it (reading the distributed
+cache when memory doesn't have it) and `InvalidateKeyAsync` ends it early. It is still a cache, so data that must not
+be lost belongs in your database. ([Cooldowns and markers](features/manual-caching.md#cooldowns-and-markers))
+
 **How do I keep large, rarely read values in Redis without filling every instance's memory?**
 Bound memory by size: set a `Weigher` and a `WeightLimit` with `mc.Memory(...)`. When the limit is reached, memory evicts
 the entries read least often first, and the next read of one gets it from the distributed cache, not from your method.
@@ -513,7 +529,8 @@ the tab doesn't see the previous user's results. ([Blazor](features/blazor.md#in
 ## Testing
 
 **How do I turn caching off in tests?**
-Register `NoOpCacheManager` after `AddMethodCache()`. ([Testing](features/testing.md#turning-method-caching-off))
+Register `NoOpCacheManager` after `AddMethodCache()`. It still rejects what the built-in cache rejects, such as a
+`Duration` longer than `MaxExpiration`. ([Testing](features/testing.md#turning-method-caching-off))
 
 **A test writes to the database directly. How do I keep the cache from serving old data?**
 Call `ICacheAdministrator.ClearAsync()` after the write, or invalidate the affected tag with `IMethodCacheKeys.Tag`.
